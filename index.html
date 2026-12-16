@@ -729,6 +729,19 @@
         ></iframe>
       </div>
 
+      <!-- Stream Troubleshooting & External Player Fallback Strip -->
+      <div class="px-4 sm:px-6 py-2 bg-slate-950/95 border-b border-white/10 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
+        <span>💡 ভিডিও লোড না হলে <strong class="text-slate-200">1.1.1.1 VPN</strong> চালু করুন অথবা পাশের বাটনে প্লে করুন:</span>
+        <button
+          type="button"
+          id="openExternalStreamBtn"
+          onclick="openCurrentStreamExternally()"
+          class="px-2.5 py-1 rounded-lg bg-white/5 hover:bg-rose-600/25 border border-white/10 hover:border-rose-500/40 text-slate-200 hover:text-white font-bold transition-all cursor-pointer"
+        >
+          Open Stream in New Tab ↗
+        </button>
+      </div>
+
       <!-- Player Controls, Episodes, Servers & Downloads -->
       <div class="p-4 sm:p-6 space-y-6">
 
@@ -1339,7 +1352,7 @@
                 </button>
               </div>
               <p class="text-[11px] text-slate-400">
-                নোট: থার্ড-পার্টি হোস্টের iframe কোড থেকে শুধু <code class="text-slate-200">src="https://..."</code> লিংকটি বসান।
+                স্মার্ট অটো-কনভার্টার চালু আছে: Streamtape-এর <code class="text-slate-200">/v/</code> বা <code class="text-slate-200">/e/</code> যেকোনো লিংক দিলেই অটোমেটিক Embed প্লেয়ারে রূপান্তরিত হবে।
               </p>
               <div id="serverInputsContainer" class="space-y-2"></div>
             </div>
@@ -1549,7 +1562,7 @@
   <!-- ===================================================================== -->
   <script>
     // =========================================================================
-    // 1. SECURITY, TYPE-SAFETY & SANITIZATION HELPERS
+    // 1. SECURITY, SMART EMBED CONVERTER & SANITIZATION HELPERS
     // =========================================================================
     function escapeHTML(str) {
       if (str === null || str === undefined) return '';
@@ -1569,6 +1582,62 @@
       return fallback;
     }
 
+    // Automatically converts view/download URLs (/v/, /d/, /f/, watch?v=) into playable /e/ embed URLs
+    function normalizeStreamEmbedUrl(rawUrl) {
+      const safe = sanitizeUrl(rawUrl, '');
+      if (!safe || safe === '#') return '';
+      try {
+        const u = new URL(safe);
+        const host = u.hostname.toLowerCase();
+
+        // Streamtape (/v/ID/... -> /e/ID/)
+        if (host.includes('streamtape.') || host.includes('shavetape.') || host.includes('adblocktape.')) {
+          const match = u.pathname.match(/\/(?:v|e)\/([a-zA-Z0-9_-]+)/);
+          if (match && match[1]) {
+            return `https://${u.hostname}/e/${match[1]}/`;
+          }
+        }
+
+        // DoodStream (/d/ID -> /e/ID)
+        if (host.includes('dood') || host.includes('ds2play') || host.includes('d000d')) {
+          const match = u.pathname.match(/\/(?:d|e)\/([a-zA-Z0-9_-]+)/);
+          if (match && match[1]) {
+            return `https://${u.hostname}/e/${match[1]}`;
+          }
+        }
+
+        // Filemoon (/d/ID -> /e/ID)
+        if (host.includes('filemoon.')) {
+          const match = u.pathname.match(/\/(?:d|e)\/([a-zA-Z0-9_-]+)/);
+          if (match && match[1]) {
+            return `https://${u.hostname}/e/${match[1]}`;
+          }
+        }
+
+        // Mixdrop (/f/ID -> /e/ID)
+        if (host.includes('mixdrop.')) {
+          const match = u.pathname.match(/\/(?:f|e)\/([a-zA-Z0-9_-]+)/);
+          if (match && match[1]) {
+            return `https://${u.hostname}/e/${match[1]}`;
+          }
+        }
+
+        // YouTube watch / youtu.be -> /embed/ID
+        if (host.includes('youtube.com') && u.pathname === '/watch') {
+          const vid = u.searchParams.get('v');
+          if (vid) return `https://www.youtube.com/embed/${vid}`;
+        }
+        if (host === 'youtu.be') {
+          const vid = u.pathname.replace('/', '').trim();
+          if (vid) return `https://www.youtube.com/embed/${vid}`;
+        }
+
+        return u.toString();
+      } catch (e) {
+        return safe;
+      }
+    }
+
     function isValidExternalUrl(url) {
       if (!url || typeof url !== 'string') return false;
       return /^https?:\/\//i.test(url.trim());
@@ -1578,20 +1647,29 @@
       const item = raw && typeof raw === 'object' ? raw : {};
       const safeServers = Array.isArray(item.servers)
         ? item.servers
-            .filter(s => s && typeof s === 'object' && s.name && sanitizeUrl(s.url, ''))
-            .map(s => ({ name: String(s.name).trim(), url: sanitizeUrl(s.url, '') }))
+            .filter(s => s && typeof s === 'object' && normalizeStreamEmbedUrl(s.url))
+            .map((s, sIdx) => ({
+              name: String(s.name || `Server ${sIdx + 1}`).trim(),
+              url: normalizeStreamEmbedUrl(s.url)
+            }))
         : [];
 
       const safeDownloads = Array.isArray(item.downloads)
         ? item.downloads
-            .filter(d => d && typeof d === 'object' && d.label)
-            .map(d => ({ label: String(d.label).trim(), url: sanitizeUrl(d.url || '#', '#') }))
+            .filter(d => d && typeof d === 'object' && (d.label || d.url))
+            .map((d, dIdx) => ({
+              label: String(d.label || `Download Link ${dIdx + 1}`).trim(),
+              url: sanitizeUrl(d.url || '#', '#')
+            }))
         : [];
 
       const safeEpisodes = Array.isArray(item.episodes)
         ? item.episodes
-            .filter(ep => ep && typeof ep === 'object' && ep.ep && sanitizeUrl(ep.url, ''))
-            .map(ep => ({ ep: String(ep.ep).trim(), url: sanitizeUrl(ep.url, '') }))
+            .filter(ep => ep && typeof ep === 'object' && normalizeStreamEmbedUrl(ep.url))
+            .map((ep, eIdx) => ({
+              ep: String(ep.ep || `Ep ${String(eIdx + 1).padStart(2, '0')}`).trim(),
+              url: normalizeStreamEmbedUrl(ep.url)
+            }))
         : [];
 
       return {
@@ -1607,7 +1685,7 @@
           : ['ENGLISH'],
         poster: sanitizeUrl(item.poster, 'https://placehold.co/500x750/151823/f43f5e?text=POSTER'),
         backdrop: sanitizeUrl(item.backdrop, ''),
-        trailerUrl: sanitizeUrl(item.trailerUrl, ''),
+        trailerUrl: normalizeStreamEmbedUrl(item.trailerUrl),
         synopsis: String(item.synopsis || '').trim(),
         servers: safeServers,
         downloads: safeDownloads,
@@ -2793,7 +2871,7 @@
     function setIframeStreamUrl(rawUrl) {
       const iframe = document.getElementById('videoPlayerFrame');
       const loader = document.getElementById('playerLoader');
-      const safeUrl = sanitizeUrl(rawUrl, '');
+      const safeUrl = normalizeStreamEmbedUrl(rawUrl);
       currentStreamUrl = safeUrl;
 
       if (!safeUrl) {
@@ -2810,6 +2888,14 @@
       }, 3500);
     }
 
+    function openCurrentStreamExternally() {
+      if (!currentStreamUrl || !isValidExternalUrl(currentStreamUrl)) {
+        showToast('এই সার্ভারে এখনো কোনো বৈধ স্ট্রিম লিংক যুক্ত করা হয়নি');
+        return;
+      }
+      window.open(currentStreamUrl, '_blank', 'noopener,noreferrer');
+    }
+
     function renderServerButtons() {
       if (!currentOpenMovie) return;
       const serverList = document.getElementById('modalServerList');
@@ -2817,7 +2903,7 @@
 
       const servers = currentOpenMovie.servers && currentOpenMovie.servers.length > 0
         ? currentOpenMovie.servers
-        : [{ name: 'Default Server', url: '' }];
+        : [{ name: 'No Server Added', url: '' }];
 
       document.getElementById('quickNextServerBtn').classList.toggle('hidden', servers.length <= 1);
 
@@ -2868,7 +2954,7 @@
       const hasEpisodes = Array.isArray(movie.episodes) && movie.episodes.length > 0;
       const servers = movie.servers && movie.servers.length > 0
         ? movie.servers
-        : [{ name: 'Default Server', url: '' }];
+        : [{ name: 'No Server Added', url: '' }];
 
       // Determine active playback source cleanly (No Episode vs Server conflict!)
       if (startWithTrailer && movie.trailerUrl) {
@@ -2881,7 +2967,7 @@
         setIframeStreamUrl(movie.episodes[0].url);
       } else {
         activeSourceType = 'server';
-        updateNowPlayingBadge(`▶ ${servers[0].name}`);
+        updateNowPlayingBadge(servers[0].url ? `▶ ${servers[0].name}` : 'No Stream Link');
         setIframeStreamUrl(servers[0].url || '');
       }
 
@@ -3708,11 +3794,13 @@
 
     function addServerInputRow(name = '', url = '') {
       const container = document.getElementById('serverInputsContainer');
+      const nextNum = container.children.length + 1;
+      const defaultName = name || `Server ${nextNum}`;
       const row = document.createElement('div');
       row.className = 'flex gap-2 items-center srv-row';
       row.innerHTML = `
-        <input type="text" placeholder="Server Name" value="${escapeHTML(name)}" class="srv-name w-1/3 bg-slate-950 border border-white/10 rounded-lg px-2.5 py-2 text-xs text-white outline-none" />
-        <input type="url" placeholder="Embed URL (https://...)" value="${escapeHTML(url)}" class="srv-url flex-1 bg-slate-950 border border-white/10 rounded-lg px-2.5 py-2 text-xs text-white outline-none" />
+        <input type="text" placeholder="Server Name" value="${escapeHTML(defaultName)}" class="srv-name w-1/3 bg-slate-950 border border-white/10 rounded-lg px-2.5 py-2 text-xs text-white outline-none" />
+        <input type="url" placeholder="Embed or Streamtape URL (https://...)" value="${escapeHTML(url)}" class="srv-url flex-1 bg-slate-950 border border-white/10 rounded-lg px-2.5 py-2 text-xs text-white outline-none" />
         <button type="button" onclick="this.parentElement.remove()" class="p-2 text-slate-400 hover:text-rose-400 text-xs cursor-pointer">✕</button>
       `;
       container.appendChild(row);
@@ -3809,24 +3897,33 @@
       if (selectedCats.length === 0) selectedCats.push('ENGLISH');
 
       const servers = [];
-      document.querySelectorAll('#serverInputsContainer .srv-row').forEach(row => {
-        const name = row.querySelector('.srv-name').value.trim();
-        const url = sanitizeUrl(row.querySelector('.srv-url').value.trim(), '');
-        if (name && url) servers.push({ name, url });
+      document.querySelectorAll('#serverInputsContainer .srv-row').forEach((row, idx) => {
+        const rawName = row.querySelector('.srv-name').value.trim();
+        const url = normalizeStreamEmbedUrl(row.querySelector('.srv-url').value.trim());
+        if (url) {
+          const name = rawName || `Server ${idx + 1}`;
+          servers.push({ name, url });
+        }
       });
 
       const downloads = [];
-      document.querySelectorAll('#downloadInputsContainer .dl-row').forEach(row => {
-        const label = row.querySelector('.dl-label').value.trim();
+      document.querySelectorAll('#downloadInputsContainer .dl-row').forEach((row, idx) => {
+        const rawLabel = row.querySelector('.dl-label').value.trim();
         const url = sanitizeUrl(row.querySelector('.dl-url').value.trim(), '');
-        if (label && url) downloads.push({ label, url });
+        if (url) {
+          const label = rawLabel || `Download Link ${idx + 1}`;
+          downloads.push({ label, url });
+        }
       });
 
       const episodes = [];
-      document.querySelectorAll('#episodeInputsContainer .ep-row').forEach(row => {
-        const ep = row.querySelector('.ep-name').value.trim();
-        const url = sanitizeUrl(row.querySelector('.ep-url').value.trim(), '');
-        if (ep && url) episodes.push({ ep, url });
+      document.querySelectorAll('#episodeInputsContainer .ep-row').forEach((row, idx) => {
+        const rawEp = row.querySelector('.ep-name').value.trim();
+        const url = normalizeStreamEmbedUrl(row.querySelector('.ep-url').value.trim());
+        if (url) {
+          const ep = rawEp || `Ep ${String(idx + 1).padStart(2, '0')}`;
+          episodes.push({ ep, url });
+        }
       });
 
       const movieObj = normalizeMovieRecord({
